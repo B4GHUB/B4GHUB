@@ -1,0 +1,339 @@
+name: Telegram Bot and Panel
+
+on:
+  push:
+    branches: [ main, master ]
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-bot"
+  cancel-in-progress: false
+
+jobs:
+  bot-and-panel:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Run Bot & Build Panel
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          REQUIRED_CHANNELS: ${{ secrets.REQUIRED_CHANNELS }}
+          PAGE_URL: ${{ steps.pages.outputs.base_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, json, time, uuid, hashlib, shutil, urllib.request, urllib.error
+
+          BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+          REQUIRED_CHANNELS = [c.strip() for c in os.environ.get("REQUIRED_CHANNELS", "").split(",") if c.strip()]
+          PAGE_URL = os.environ.get("PAGE_URL", "").strip().rstrip("/")
+          if not PAGE_URL and os.environ.get("GITHUB_REPOSITORY"):
+              owner, repo = os.environ["GITHUB_REPOSITORY"].split("/", 1)
+              PAGE_URL = f"https://{owner}.github.io" if repo.lower() == f"{owner.lower()}.github.io" else f"https://{owner}.github.io/{repo}"
+
+          def load_json(path, default):
+              if os.path.exists(path):
+                  try:
+                      with open(path, "r", encoding="utf-8") as f:
+                          return json.load(f)
+                  except Exception:
+                      pass
+              return default
+
+          def save_json(path, data):
+              with open(path, "w", encoding="utf-8") as f:
+                  json.dump(data, f, ensure_ascii=False, indent=2)
+
+          def tg_api(method, payload=None):
+              url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
+              data = json.dumps(payload or {}).encode("utf-8")
+              req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      return json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as e:
+                  try:
+                      return json.loads(e.read().decode("utf-8"))
+                  except Exception:
+                      return {"ok": False, "description": str(e)}
+              except Exception as e:
+                  return {"ok": False, "description": str(e)}
+
+          def is_member(user_id):
+              missing = []
+              for ch in REQUIRED_CHANNELS:
+                  res = tg_api("getChatMember", {"chat_id": ch, "user_id": user_id})
+                  status = res.get("result", {}).get("status")
+                  if not res.get("ok") or status not in ("creator", "administrator", "member", "restricted"):
+                      missing.append(ch)
+              return missing
+
+          bot_url = "https://t.me"
+          now_ms = int(time.time() * 1000)
+          tokens = load_json("tokens.json", {})
+          state = load_json("state.json", {"offset": 0})
+
+          if BOT_TOKEN:
+              me = tg_api("getMe")
+              if me.get("ok") and me.get("result", {}).get("username"):
+                  bot_url = f"https://t.me/{me['result']['username']}"
+
+              active_tokens = {}
+              checked_users = {}
+              for thash, info in tokens.items():
+                  if info.get("expires_at", 0) <= now_ms:
+                      continue
+                  uid = info.get("user_id")
+                  if REQUIRED_CHANNELS and uid:
+                      if uid not in checked_users:
+                          checked_users[uid] = len(is_member(uid)) == 0
+                      if not checked_users[uid]:
+                          continue
+                  active_tokens[thash] = info
+
+              updates_res = tg_api("getUpdates", {"offset": state.get("offset", 0), "timeout": 3})
+              if not updates_res.get("ok") and updates_res.get("error_code") == 409:
+                  tg_api("deleteWebhook", {"drop_pending_updates": False})
+                  updates_res = tg_api("getUpdates", {"offset": state.get("offset", 0), "timeout": 3})
+
+              for upd in updates_res.get("result", []):
+                  state["offset"] = upd["update_id"] + 1
+                  msg = upd.get("message")
+                  cb = upd.get("callback_query")
+                  user_id = msg["from"]["id"] if msg else (cb["from"]["id"] if cb else None)
+                  chat_id = msg["chat"]["id"] if msg else (cb["message"]["chat"]["id"] if cb else None)
+                  text = msg.get("text", "") if msg else ""
+
+                  if cb:
+                      tg_api("answerCallbackQuery", {"callback_query_id": cb["id"]})
+                  if not user_id or not chat_id:
+                      continue
+
+                  if text.startswith("/start") or (cb and cb.get("data") == "check_sub"):
+                      missing = is_member(user_id)
+                      if missing:
+                          buttons = [[{"text": f"📢 عضویت در {ch}", "url": f"https://t.me/{ch.lstrip('@')}"}] for ch in missing]
+                          buttons.append([{"text": "✅ عضو شدم / بررسی مجدد", "callback_data": "check_sub"}])
+                          tg_api("sendMessage", {
+                              "chat_id": chat_id,
+                              "text": "⚠️ برای دریافت توکن و ورود به پنل، ابتدا در کانال‌های زیر عضو شوید:",
+                              "reply_markup": {"inline_keyboard": buttons},
+                          })
+                          continue
+
+                      raw_token = str(uuid.uuid4())
+                      token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+                      active_tokens[token_hash] = {
+                          "user_id": user_id,
+                          "expires_at": now_ms + (24 * 60 * 60 * 1000),
+                      }
+                      reply = (
+                          f"✅ <b>توکن جدید شما:</b>\n\n"
+                          f"<code>{raw_token}</code>\n\n"
+                          f"⏳ اعتبار: ۲۴ ساعت\n"
+                          f"⚠️ ممکن است فعال شدن توکن روی پنل تا ۱ دقیقه طول بکشد.\n\n"
+                          f"🔗 <b>لینک پنل:</b>\n{PAGE_URL}"
+                      )
+                      kb = []
+                      if PAGE_URL:
+                          kb.append([{"text": "🚀 ورود مستقیم به پنل", "url": f"{PAGE_URL}/?token={raw_token}"}])
+                      kb.append([{"text": "🔄 دریافت توکن جدید", "callback_data": "check_sub"}])
+                      tg_api("sendMessage", {
+                          "chat_id": chat_id,
+                          "text": reply,
+                          "parse_mode": "HTML",
+                          "disable_web_page_preview": True,
+                          "reply_markup": {"inline_keyboard": kb},
+                      })
+              tokens = active_tokens
+          else:
+              print("BOT_TOKEN secret is not set yet.")
+
+          save_json("tokens.json", tokens)
+          save_json("state.json", state)
+
+          if not os.path.exists("configs.txt"):
+              with open("configs.txt", "w", encoding="utf-8") as f:
+                  f.write("# کانفیگ‌های شخصی خودتان را اینجا خط‌به‌خط اضافه کنید\n")
+
+          html = """<!DOCTYPE html>
+          <html lang="fa" dir="rtl">
+          <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <title>پنل اشتراک رایگان</title>
+            <style>
+              :root { --bg:#0f172a; --card:#1e293b; --text:#f8fafc; --muted:#94a3b8; --accent:#3b82f6; --ok:#10b981; --err:#ef4444; }
+              * { box-sizing:border-box; font-family:Tahoma,system-ui,sans-serif; }
+              body { margin:0; background:var(--bg); color:var(--text); min-height:100vh; display:flex; justify-content:center; padding:16px; }
+              .wrap { width:100%; max-width:680px; }
+              .card { background:var(--card); border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,.35); margin-bottom:16px; }
+              h1 { margin:0 0 8px; font-size:20px; }
+              p { margin:0 0 14px; color:var(--muted); font-size:13px; line-height:1.7; }
+              input, select, button { width:100%; padding:12px; border-radius:10px; border:1px solid #334155; background:#0f172a; color:var(--text); font-size:14px; margin-bottom:10px; }
+              button { background:var(--accent); border:none; font-weight:bold; cursor:pointer; }
+              button.sec { background:#334155; }
+              button.ok { background:var(--ok); color:#052e16; }
+              button.danger { background:var(--err); }
+              .row { display:flex; gap:8px; flex-wrap:wrap; }
+              .row > * { flex:1; min-width:130px; }
+              .msg { padding:10px; border-radius:8px; font-size:13px; margin-bottom:10px; display:none; }
+              .msg.err { display:block; background:rgba(239,68,68,.15); color:#fca5a5; }
+              .msg.ok { display:block; background:rgba(16,185,129,.15); color:#6ee7b7; }
+              .item { background:#0f172a; border:1px solid #334155; border-radius:10px; padding:10px 12px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:10px; }
+              .badge { font-size:11px; padding:3px 8px; border-radius:6px; background:#1d4ed8; color:#fff; font-weight:bold; text-transform:uppercase; }
+              .name { font-size:13px; word-break:break-all; direction:ltr; text-align:left; flex:1; }
+              .copy-btn { width:auto; padding:8px 14px; margin:0; font-size:12px; }
+              .hidden { display:none; }
+            </style>
+          </head>
+          <body>
+          <div class="wrap">
+            <div class="card">
+              <h1>⚡ پنل اشتراک رایگان</h1>
+              <p>برای مشاهده کانفیگ‌ها و لینک سابسکریپشن، توکن ۲۴ ساعته خود را از ربات تلگرام بگیرید و اینجا وارد کنید.</p>
+              <div id="statusMsg" class="msg"></div>
+              <div id="loginBox">
+                <input id="tokenInput" type="text" placeholder="توکن دریافتی از ربات را وارد کنید..." dir="ltr" />
+                <div class="row">
+                  <button onclick="login()">ورود به پنل</button>
+                  <button class="sec" onclick="openBot()">دریافت توکن از ربات 🤖</button>
+                </div>
+              </div>
+              <div id="panelBox" class="hidden">
+                <p id="expiryInfo"></p>
+                <select id="protocolSelect" onchange="renderConfigs()">
+                  <option value="all">همه پروتکل‌ها (ALL)</option>
+                  <option value="vless">VLESS</option>
+                  <option value="vmess">VMess</option>
+                  <option value="trojan">Trojan</option>
+                  <option value="ss">Shadowsocks</option>
+                </select>
+                <div class="row">
+                  <button class="ok" onclick="copySub()">📋 کپی لینک سابسکریپشن</button>
+                  <button class="sec" onclick="copyAll()">📄 کپی همه کانفیگ‌ها</button>
+                  <button class="danger" onclick="logout()">خروج</button>
+                </div>
+              </div>
+            </div>
+            <div id="listBox" class="card hidden">
+              <h1 id="countTitle">کانفیگ‌ها</h1>
+              <div id="configsContainer"></div>
+            </div>
+          </div>
+          <script>
+            const BOT_URL = "__BOT_URL__";
+            const PUBLIC_CONFIGS_URL = "https://raw.githubusercontent.com/F0rc3Run/F0rc3Run/refs/heads/main/Best-Results/proxies.txt";
+            let allConfigs = [], filteredConfigs = [];
+
+            function showMsg(t, type) { const e = document.getElementById("statusMsg"); e.className = "msg " + type; e.textContent = t; }
+            function openBot() { window.open(BOT_URL, "_blank"); }
+            async function sha256(s) {
+              const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+              return Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, "0")).join("");
+            }
+            function parseRemark(u, i) {
+              try {
+                if (u.startsWith("vmess://")) return JSON.parse(decodeURIComponent(escape(atob(u.slice(8).trim())))).ps || `VMess #${i+1}`;
+                const h = u.indexOf("#"); if (h !== -1) return decodeURIComponent(u.slice(h + 1));
+              } catch {}
+              return `Server #${i+1}`;
+            }
+            async function login(tp) {
+              const token = (tp || document.getElementById("tokenInput").value).trim();
+              if (!token) return showMsg("لطفاً توکن را وارد کنید.", "err");
+              showMsg("در حال بررسی توکن...", "ok");
+              try {
+                const res = await fetch(`./tokens.json?t=${Date.now()}`);
+                const tokens = await res.json();
+                const rec = tokens[await sha256(token)];
+                if (!rec) return showMsg("توکن نامعتبر است (اگر الان ساختید ۱ دقیقه صبر کنید).", "err");
+                if (Date.now() > rec.expires_at) return showMsg("توکن منقضی شده است. از ربات توکن جدید بگیرید.", "err");
+                localStorage.setItem("gh_panel_token", token);
+                document.getElementById("loginBox").classList.add("hidden");
+                document.getElementById("panelBox").classList.remove("hidden");
+                document.getElementById("listBox").classList.remove("hidden");
+                document.getElementById("expiryInfo").textContent = `⏳ اعتبار توکن تا: ${new Date(rec.expires_at).toLocaleString("fa-IR")}`;
+                await fetchConfigs();
+              } catch { showMsg("خطا در خواندن اطلاعات پنل.", "err"); }
+            }
+            async function fetchConfigs() {
+              const urls = [`./configs.txt?t=${Date.now()}`];
+              if (PUBLIC_CONFIGS_URL) urls.push(PUBLIC_CONFIGS_URL);
+              const set = new Set(), pref = ["vless://", "vmess://", "trojan://", "ss://"];
+              for (const u of urls) {
+                try {
+                  const r = await fetch(u); if (!r.ok) continue;
+                  const txt = await r.text();
+                  for (const l of txt.split(/\\r?\\n/)) { const c = l.trim(); if (pref.some(p => c.startsWith(p))) set.add(c); }
+                } catch {}
+              }
+              allConfigs = Array.from(set);
+              renderConfigs();
+              showMsg(`خوش آمدید! ${allConfigs.length} کانفیگ فعال بارگذاری شد.`, "ok");
+            }
+            function renderConfigs() {
+              const p = document.getElementById("protocolSelect").value;
+              filteredConfigs = p === "all" ? allConfigs : allConfigs.filter(c => c.toLowerCase().startsWith(p + "://"));
+              const box = document.getElementById("configsContainer");
+              document.getElementById("countTitle").textContent = `کانفیگ‌ها (${filteredConfigs.length})`;
+              box.innerHTML = "";
+              filteredConfigs.slice(0, 100).forEach((cfg, i) => {
+                const d = document.createElement("div"); d.className = "item";
+                d.innerHTML = `<span class="badge">${cfg.split("://")[0]}</span><div class="name">${parseRemark(cfg, i).replace(/</g,"&lt;")}</div><button class="copy-btn" onclick="copyOne(${i})">کپی</button>`;
+                box.appendChild(d);
+              });
+            }
+            function copyOne(i) { navigator.clipboard.writeText(filteredConfigs[i]); showMsg("کانفیگ کپی شد!", "ok"); }
+            function copyAll() { if (filteredConfigs.length) { navigator.clipboard.writeText(filteredConfigs.join("\\n")); showMsg("همه کانفیگ‌ها کپی شدند!", "ok"); } }
+            function copySub() { navigator.clipboard.writeText(PUBLIC_CONFIGS_URL || new URL("configs.txt", location.href).href); showMsg("لینک سابسکریپشن کپی شد!", "ok"); }
+            function logout() { localStorage.removeItem("gh_panel_token"); location.href = location.pathname; }
+            const ut = new URLSearchParams(location.search).get("token"), st = localStorage.getItem("gh_panel_token");
+            if (ut) { document.getElementById("tokenInput").value = ut; login(ut); } else if (st) { document.getElementById("tokenInput").value = st; login(st); }
+          </script>
+          </body>
+          </html>""".replace("__BOT_URL__", bot_url)
+
+          html = "\n".join(line[10:] if line.startswith("          ") else line for line in html.splitlines())
+          with open("index.html", "w", encoding="utf-8") as f:
+              f.write(html)
+
+          os.makedirs("_site", exist_ok=True)
+          for fn in ("index.html", "tokens.json", "configs.txt"):
+              shutil.copyfile(fn, os.path.join("_site", fn))
+          PYEOF
+
+      - name: Save files to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add index.html configs.txt tokens.json state.json
+          if ! git diff --staged --quiet; then
+            git commit -m "Update bot & panel"
+            git push
+          fi
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '_site'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
