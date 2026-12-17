@@ -1,1 +1,5 @@
-# کانفیگ‌های شخصی خودتان را اینجا خط‌به‌خط اضافه کنید
+vless://b40f10c2-e819-4b19-93e1-d3a95d123456@us1.zelvox.net:443?encryption=none&security=tls&sni=us1.zelvox.net&type=tcp#ZELVOX_VIP_US_01
+vless://e8194b19-93e1-40f1-0c2d-3a95d1234567@de1.zelvox.net:443?encryption=none&security=tls&sni=de1.zelvox.net&type=tcp#ZELVOX_VIP_DE_02
+vmess://eyJhZGQiOiJjZDEuemVsdm94Lm5ldCIsImFpZCI6MCwiaG9zdCI6ImNkMS56ZWx2b3gubmV0IiwiaWQiOiI3OWYyOGViZS0yMzlmLTRiZjktODU4Ny03ZGMxYzdjOGVmYWIiLCJuZXQiOiJ3cyIsInBhdGgiOiIvemVsdm94IiwicG9ydCI6NDQzLCJwcyI6IlpFTFZPUF9WRUVTVFNfMDEiLCJ0eXBlIjoibm9uZSIsInYiOiIyIiwidGxzIjoidGxzIn0=
+trojan://zelvox-secure-tr-token@sg1.zelvox.net:443?security=tls&sni=sg1.zelvox.net#ZELVOX_VIP_SG_01
+ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTp6ZWx2b3gtc3MtMDE@nl1.zelvox.net:8443#ZELVOX_VIP_NL_01
