@@ -38,6 +38,110 @@ jobs:
       - name: Build ZELVOX Panel
         run: npm run build
 
+      - name: Run Telegram Bot Polling
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          PAGE_URL: ${{ steps.deployment.outputs.page_url || 'https://b4ghub.github.io/Sub' }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, json, time, uuid, hashlib, shutil, urllib.request, urllib.error, subprocess
+
+          BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+          PAGE_URL = os.environ.get("PAGE_URL", "").strip().rstrip("/")
+          if not PAGE_URL and os.environ.get("GITHUB_REPOSITORY"):
+              owner, repo = os.environ["GITHUB_REPOSITORY"].split("/", 1)
+              PAGE_URL = f"https://{owner}.github.io" if repo.lower() == f"{owner.lower()}.github.io" else f"https://{owner}.github.io/{repo}"
+
+          def load_json(path, default):
+              if os.path.exists(path):
+                  try:
+                      with open(path, "r", encoding="utf-8") as f:
+                          return json.load(f)
+                  except Exception:
+                      pass
+              return default
+
+          def save_json(path, data):
+              with open(path, "w", encoding="utf-8") as f:
+                  json.dump(data, f, ensure_ascii=False, indent=2)
+
+          def tg_api(method, payload=None):
+              url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
+              data = json.dumps(payload or {}).encode("utf-8")
+              req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      return json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as e:
+                  try:
+                      return json.loads(e.read().decode("utf-8"))
+                  except Exception:
+                      return {"ok": False, "description": str(e)}
+              except Exception as e:
+                  return {"ok": False, "description": str(e)}
+
+          if BOT_TOKEN:
+              loop_start = time.time()
+              while time.time() - loop_start < 200:
+                  now_ms = int(time.time() * 1000)
+                  tokens = load_json("tokens.json", {})
+                  state = load_json("state.json", {"offset": 0})
+
+                  updates_res = tg_api("getUpdates", {"offset": state.get("offset", 0), "timeout": 3})
+                  updates = updates_res.get("result", [])
+                  if updates:
+                      for upd in updates:
+                          state["offset"] = upd["update_id"] + 1
+                          msg = upd.get("message")
+                          cb = upd.get("callback_query")
+                          user_id = msg["from"]["id"] if msg else (cb["from"]["id"] if cb else None)
+                          chat_id = msg["chat"]["id"] if msg else (cb["message"]["chat"]["id"] if cb else None)
+                          text = msg.get("text", "") if msg else ""
+
+                          if cb:
+                              tg_api("answerCallbackQuery", {"callback_query_id": cb["id"]})
+                          if not user_id or not chat_id:
+                              continue
+
+                          if text.startswith("/start") or (cb and cb.get("data") == "check_sub"):
+                              raw_token = str(uuid.uuid4())
+                              token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+                              tokens[token_hash] = {
+                                  "user_id": user_id,
+                                  "expires_at": now_ms + (24 * 60 * 60 * 1000),
+                              }
+                              reply = (
+                                  f"⚡ <b>به ربات پنل ZELVOX خوش آمدید!</b>\n\n"
+                                  f"✅ <b>توکن اختصاصی شما:</b>\n"
+                                  f"<code>{raw_token}</code>\n\n"
+                                  f"⏳ اعتبار توکن: ۲۴ ساعت\n"
+                                  f"🔗 روی دکمه زیر کلیک کنید تا وارد پنل شوید:"
+                              )
+                              kb = [
+                                  [{"text": "🚀 ورود مستقیم به پنل ZELVOX", "url": f"{PAGE_URL}/?token={raw_token}"}],
+                                  [{"text": "📢 کانال تلگرام Zelvoxhub", "url": "https://t.me/Zelvoxhub"}]
+                              ]
+                              tg_api("sendMessage", {
+                                  "chat_id": chat_id,
+                                  "text": reply,
+                                  "parse_mode": "HTML",
+                                  "disable_web_page_preview": True,
+                                  "reply_markup": {"inline_keyboard": kb},
+                              })
+
+                      save_json("tokens.json", tokens)
+                      save_json("state.json", state)
+                      
+                      subprocess.run(["git", "config", "user.name", "github-actions[bot]"])
+                      subprocess.run(["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"])
+                      subprocess.run(["git", "add", "tokens.json", "state.json"])
+                      if subprocess.run(["git", "diff", "--staged", "--quiet"]).returncode != 0:
+                          subprocess.run(["git", "commit", "-m", "Auto-update tokens from ZELVOX bot"])
+                          subprocess.run(["git", "push"])
+
+                  time.sleep(5)
+          PYEOF
+
       - name: Setup Pages
         id: pages
         uses: actions/configure-pages@v5
