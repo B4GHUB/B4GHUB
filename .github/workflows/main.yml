@@ -38,13 +38,13 @@ jobs:
       - name: Build ZELVOX Panel
         run: npm run build
 
-      - name: Run Telegram Bot Polling
+      - name: Run Telegram Bot Long Polling
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           PAGE_URL: ${{ steps.deployment.outputs.page_url || 'https://b4ghub.github.io/Sub' }}
         run: |
           python3 - << 'PYEOF'
-          import os, json, time, uuid, hashlib, shutil, urllib.request, urllib.error, subprocess
+          import os, json, time, urllib.request
 
           BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
           PAGE_URL = os.environ.get("PAGE_URL", "").strip().rstrip("/")
@@ -52,102 +52,55 @@ jobs:
               owner, repo = os.environ["GITHUB_REPOSITORY"].split("/", 1)
               PAGE_URL = f"https://{owner}.github.io" if repo.lower() == f"{owner.lower()}.github.io" else f"https://{owner}.github.io/{repo}"
 
-          def load_json(path, default):
-              if os.path.exists(path):
-                  try:
-                      with open(path, "r", encoding="utf-8") as f:
-                          return json.load(f)
-                  except Exception:
-                      pass
-              return default
-
-          def save_json(path, data):
-              with open(path, "w", encoding="utf-8") as f:
-                  json.dump(data, f, ensure_ascii=False, indent=2)
-
           def tg_api(method, payload=None):
               url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
               data = json.dumps(payload or {}).encode("utf-8")
               req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
               try:
-                  with urllib.request.urlopen(req, timeout=15) as resp:
+                  with urllib.request.urlopen(req, timeout=35) as resp:
                       return json.loads(resp.read().decode("utf-8"))
-              except urllib.error.HTTPError as e:
-                  try:
-                      return json.loads(e.read().decode("utf-8"))
-                  except Exception:
-                      return {"ok": False, "description": str(e)}
               except Exception as e:
                   return {"ok": False, "description": str(e)}
 
           if BOT_TOKEN:
-              loop_start = time.time()
-              while time.time() - loop_start < 200:
-                  now_ms = int(time.time() * 1000)
-                  tokens = load_json("tokens.json", {})
-                  state = load_json("state.json", {"offset": 0})
-
-                  updates_res = tg_api("getUpdates", {"offset": state.get("offset", 0), "timeout": 3})
-                  updates = updates_res.get("result", [])
-                  if updates:
-                      for upd in updates:
-                          state["offset"] = upd["update_id"] + 1
+              tg_api("deleteWebhook", {"drop_pending_updates": False})
+              offset = 0
+              start_time = time.time()
+              
+              print("Bot polling started...")
+              while time.time() - start_time < 270:
+                  res = tg_api("getUpdates", {"offset": offset, "timeout": 25})
+                  if res.get("ok"):
+                      for upd in res.get("result", []):
+                          offset = upd["update_id"] + 1
                           msg = upd.get("message")
                           cb = upd.get("callback_query")
-                          user_id = msg["from"]["id"] if msg else (cb["from"]["id"] if cb else None)
                           chat_id = msg["chat"]["id"] if msg else (cb["message"]["chat"]["id"] if cb else None)
-                          text = msg.get("text", "") if msg else ""
-
                           if cb:
                               tg_api("answerCallbackQuery", {"callback_query_id": cb["id"]})
-                          if not user_id or not chat_id:
+                          if not chat_id:
                               continue
 
-                          if text.startswith("/start") or (cb and cb.get("data") == "check_sub"):
-                              raw_token = str(uuid.uuid4())
-                              token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-                              
-                              # Generate a personal VLESS config for this user
-                              p_uuid = str(uuid.uuid4())
-                              personal_config = f"vless://{p_uuid}@sg1.zelvox.net:443?encryption=none&security=tls&sni=sg1.zelvox.net&type=tcp#ZELVOX-User-{user_id}"
-
-                              tokens[token_hash] = {
-                                  "user_id": user_id,
-                                  "expires_at": now_ms + (24 * 60 * 60 * 1000),
-                                  "personal_config": personal_config
-                              }
-                              
-                              reply = (
-                                  f"⚡ <b>به ربات اختصاصی ZELVOX خوش آمدید!</b>\\n\\n"
-                                  f"👤 <b>شناسه کاربری شما:</b> <code>{user_id}</code>\\n"
-                                  f"📦 <b>حجم هدیه:</b> ۱۰۰ گیگابایت (نامحدود زمانی)\\n\\n"
-                                  f"🔑 <b>کانفیگ اختصاصی شما (آماده کپی):</b>\\n"
-                                  f"<code>{personal_config}</code>\\n\\n"
-                                  f"🔗 روی دکمه زیر کلیک کنید تا وارد پنل مدیریت خود شوید:"
-                              )
-                              kb = [
-                                  [{"text": "🚀 ورود به پنل مدیریت ZELVOX", "url": f"{PAGE_URL}/?token={raw_token}"}],
-                                  [{"text": "📢 کانال تلگرام Zelvoxhub", "url": "https://t.me/Zelvoxhub"}]
-                              ]
-                              tg_api("sendMessage", {
-                                  "chat_id": chat_id,
-                                  "text": reply,
-                                  "parse_mode": "HTML",
-                                  "disable_web_page_preview": True,
-                                  "reply_markup": {"inline_keyboard": kb},
-                              })
-
-                      save_json("tokens.json", tokens)
-                      save_json("state.json", state)
-                      
-                      subprocess.run(["git", "config", "user.name", "github-actions[bot]"])
-                      subprocess.run(["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"])
-                      subprocess.run(["git", "add", "tokens.json", "state.json"])
-                      if subprocess.run(["git", "diff", "--staged", "--quiet"]).returncode != 0:
-                          subprocess.run(["git", "commit", "-m", "Auto-update user personal configs"])
-                          subprocess.run(["git", "push"])
-
-                  time.sleep(5)
+                          reply = (
+                              f"⚡ <b>پنل مدیریت اختصاصی ZELVOX</b>\\n\\n"
+                              f"🔗 <b>لینک ورود به پنل:</b>\\n{PAGE_URL}\\n\\n"
+                              f"🔐 <b>نام کاربری:</b> <code>admin</code>\\n"
+                              f"🔑 <b>رمز عبور:</b> <code>admin</code>\\n\\n"
+                              f"✨ در این پنل می‌توانید به راحتی کانفیگ‌های جدید با حجم و زمان دلخواه بسازید."
+                          )
+                          kb = [
+                              [{"text": "🚀 ورود به پنل ZELVOX", "url": PAGE_URL}],
+                              [{"text": "🔄 دریافت لینک جدید", "callback_data": "get_panel"}],
+                              [{"text": "📢 کانال تلگرام Zelvoxhub", "url": "https://t.me/Zelvoxhub"}]
+                          ]
+                          tg_api("sendMessage", {
+                              "chat_id": chat_id,
+                              "text": reply,
+                              "parse_mode": "HTML",
+                              "disable_web_page_preview": True,
+                              "reply_markup": {"inline_keyboard": kb}
+                          })
+                  time.sleep(1)
           PYEOF
 
       - name: Setup Pages
@@ -158,7 +111,6 @@ jobs:
         run: |
           mkdir -p _site
           cp -r dist/* _site/
-          if [ -f tokens.json ]; then cp tokens.json _site/; fi
           if [ -f configs.txt ]; then cp configs.txt _site/; fi
 
       - name: Upload Pages artifact
