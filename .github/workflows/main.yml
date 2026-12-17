@@ -38,7 +38,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           python3 - << 'PYEOF'
-          import os, json, time, uuid, hashlib, shutil, urllib.request, urllib.error
+          import os, json, time, uuid, hashlib, shutil, urllib.request, urllib.error, subprocess
 
           BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
           REQUIRED_CHANNELS = [c.strip() for c in os.environ.get("REQUIRED_CHANNELS", "").split(",") if c.strip()]
@@ -85,92 +85,104 @@ jobs:
               return missing
 
           bot_url = "https://t.me"
-          now_ms = int(time.time() * 1000)
-          tokens = load_json("tokens.json", {})
-          state = load_json("state.json", {"offset": 0})
-
           if BOT_TOKEN:
               me = tg_api("getMe")
               if me.get("ok") and me.get("result", {}).get("username"):
                   bot_url = f"https://t.me/{me['result']['username']}"
 
-              active_tokens = {}
-              checked_users = {}
-              for thash, info in tokens.items():
-                  if info.get("expires_at", 0) <= now_ms:
-                      continue
-                  uid = info.get("user_id")
-                  if REQUIRED_CHANNELS and uid:
-                      if uid not in checked_users:
-                          checked_users[uid] = len(is_member(uid)) == 0
-                      if not checked_users[uid]:
-                          continue
-                  active_tokens[thash] = info
-
-              updates_res = tg_api("getUpdates", {"offset": state.get("offset", 0), "timeout": 3})
-              if not updates_res.get("ok") and updates_res.get("error_code") == 409:
-                  tg_api("deleteWebhook", {"drop_pending_updates": False})
-                  updates_res = tg_api("getUpdates", {"offset": state.get("offset", 0), "timeout": 3})
-
-              for upd in updates_res.get("result", []):
-                  state["offset"] = upd["update_id"] + 1
-                  msg = upd.get("message")
-                  cb = upd.get("callback_query")
-                  user_id = msg["from"]["id"] if msg else (cb["from"]["id"] if cb else None)
-                  chat_id = msg["chat"]["id"] if msg else (cb["message"]["chat"]["id"] if cb else None)
-                  text = msg.get("text", "") if msg else ""
-
-                  if cb:
-                      tg_api("answerCallbackQuery", {"callback_query_id": cb["id"]})
-                  if not user_id or not chat_id:
-                      continue
-
-                  if text.startswith("/start") or (cb and cb.get("data") == "check_sub"):
-                      missing = is_member(user_id)
-                      if missing:
-                          buttons = [[{"text": f"📢 عضویت در {ch}", "url": f"https://t.me/{ch.lstrip('@')}"}] for ch in missing]
-                          buttons.append([{"text": "✅ عضو شدم / بررسی مجدد", "callback_data": "check_sub"}])
-                          tg_api("sendMessage", {
-                              "chat_id": chat_id,
-                              "text": "⚠️ برای دریافت توکن و ورود به پنل، ابتدا در کانال‌های زیر عضو شوید:",
-                              "reply_markup": {"inline_keyboard": buttons},
-                          })
-                          continue
-
-                      raw_token = str(uuid.uuid4())
-                      token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-                      active_tokens[token_hash] = {
-                          "user_id": user_id,
-                          "expires_at": now_ms + (24 * 60 * 60 * 1000),
-                      }
-                      reply = (
-                          f"✅ <b>توکن جدید شما:</b>\n\n"
-                          f"<code>{raw_token}</code>\n\n"
-                          f"⏳ اعتبار: ۲۴ ساعت\n"
-                          f"⚠️ ممکن است فعال شدن توکن روی پنل تا ۱ دقیقه طول بکشد.\n\n"
-                          f"🔗 <b>لینک پنل:</b>\n{PAGE_URL}"
-                      )
-                      kb = []
-                      if PAGE_URL:
-                          kb.append([{"text": "🚀 ورود مستقیم به پنل", "url": f"{PAGE_URL}/?token={raw_token}"}])
-                      kb.append([{"text": "🔄 دریافت توکن جدید", "callback_data": "check_sub"}])
-                      tg_api("sendMessage", {
-                          "chat_id": chat_id,
-                          "text": reply,
-                          "parse_mode": "HTML",
-                          "disable_web_page_preview": True,
-                          "reply_markup": {"inline_keyboard": kb},
-                      })
-              tokens = active_tokens
-          else:
-              print("BOT_TOKEN secret is not set yet.")
-
-          save_json("tokens.json", tokens)
-          save_json("state.json", state)
-
           if not os.path.exists("configs.txt"):
               with open("configs.txt", "w", encoding="utf-8") as f:
                   f.write("# کانفیگ‌های شخصی خودتان را اینجا خط‌به‌خط اضافه کنید\n")
+
+          loop_start = time.time()
+          while time.time() - loop_start < 240:
+              now_ms = int(time.time() * 1000)
+              tokens = load_json("tokens.json", {})
+              state = load_json("state.json", {"offset": 0})
+
+              if BOT_TOKEN:
+                  active_tokens = {}
+                  checked_users = {}
+                  for thash, info in tokens.items():
+                      if info.get("expires_at", 0) <= now_ms:
+                          continue
+                      uid = info.get("user_id")
+                      if REQUIRED_CHANNELS and uid:
+                          if uid not in checked_users:
+                              checked_users[uid] = len(is_member(uid)) == 0
+                          if not checked_users[uid]:
+                              continue
+                      active_tokens[thash] = info
+
+                  updates_res = tg_api("getUpdates", {"offset": state.get("offset", 0), "timeout": 3})
+                  if not updates_res.get("ok") and updates_res.get("error_code") == 409:
+                      tg_api("deleteWebhook", {"drop_pending_updates": False})
+                      updates_res = tg_api("getUpdates", {"offset": state.get("offset", 0), "timeout": 3})
+
+                  updates = updates_res.get("result", [])
+                  if updates:
+                      for upd in updates:
+                          state["offset"] = upd["update_id"] + 1
+                          msg = upd.get("message")
+                          cb = upd.get("callback_query")
+                          user_id = msg["from"]["id"] if msg else (cb["from"]["id"] if cb else None)
+                          chat_id = msg["chat"]["id"] if msg else (cb["message"]["chat"]["id"] if cb else None)
+                          text = msg.get("text", "") if msg else ""
+
+                          if cb:
+                              tg_api("answerCallbackQuery", {"callback_query_id": cb["id"]})
+                          if not user_id or not chat_id:
+                              continue
+
+                          if text.startswith("/start") or (cb and cb.get("data") == "check_sub"):
+                              missing = is_member(user_id)
+                              if missing:
+                                  buttons = [[{"text": f"📢 عضویت در {ch}", "url": f"https://t.me/{ch.lstrip('@')}"}] for ch in missing]
+                                  buttons.append([{"text": "✅ عضو شدم / بررسی مجدد", "callback_data": "check_sub"}])
+                                  tg_api("sendMessage", {
+                                      "chat_id": chat_id,
+                                      "text": "⚠️ برای دریافت توکن و ورود به پنل، ابتدا در کانال‌های زیر عضو شوید:",
+                                      "reply_markup": {"inline_keyboard": buttons},
+                                  })
+                                  continue
+
+                              raw_token = str(uuid.uuid4())
+                              token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+                              active_tokens[token_hash] = {
+                                  "user_id": user_id,
+                                  "expires_at": now_ms + (24 * 60 * 60 * 1000),
+                              }
+                              reply = (
+                                  f"✅ <b>توکن جدید شما:</b>\n\n"
+                                  f"<code>{raw_token}</code>\n\n"
+                                  f"⏳ اعتبار: ۲۴ ساعت\n"
+                                  f"🔗 <b>لینک پنل:</b>\n{PAGE_URL}"
+                              )
+                              kb = []
+                              if PAGE_URL:
+                                  kb.append([{"text": "🚀 ورود مستقیم به پنل", "url": f"{PAGE_URL}/?token={raw_token}"}])
+                              kb.append([{"text": "🔄 دریافت توکن جدید", "callback_data": "check_sub"}])
+                              tg_api("sendMessage", {
+                                  "chat_id": chat_id,
+                                  "text": reply,
+                                  "parse_mode": "HTML",
+                                  "disable_web_page_preview": True,
+                                  "reply_markup": {"inline_keyboard": kb},
+                              })
+
+                      tokens = active_tokens
+                      save_json("tokens.json", tokens)
+                      save_json("state.json", state)
+                      
+                      subprocess.run(["git", "config", "user.name", "github-actions[bot]"])
+                      subprocess.run(["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"])
+                      subprocess.run(["git", "add", "tokens.json", "state.json"])
+                      res = subprocess.run(["git", "diff", "--staged", "--quiet"])
+                      if res.returncode != 0:
+                          subprocess.run(["git", "commit", "-m", "Auto-update tokens from bot"])
+                          subprocess.run(["git", "push"])
+
+              time.sleep(5)
 
           html = """<!DOCTYPE html>
           <html lang="fa" dir="rtl">
@@ -239,7 +251,7 @@ jobs:
           </div>
           <script>
             const BOT_URL = "__BOT_URL__";
-            const PUBLIC_CONFIGS_URL = "https://raw.githubusercontent.com/F0rc3Run/F0rc3Run/refs/heads/main/Best-Results/proxies.txt";
+            const PUBLIC_CONFIGS_URL = "https://raw.githubusercontent.com/B4GHUB/Sub/refs/heads/main/configs.txt";
             let allConfigs = [], filteredConfigs = [];
 
             function showMsg(t, type) { const e = document.getElementById("statusMsg"); e.className = "msg " + type; e.textContent = t; }
@@ -250,31 +262,31 @@ jobs:
             }
             function parseRemark(u, i) {
               try {
-                if (u.startsWith("vmess://")) return JSON.parse(decodeURIComponent(escape(atob(u.slice(8).trim())))).ps || `VMess #${i+1}`;
+                if (u.startsWith("vmess://")) return JSON.parse(decodeURIComponent(escape(atob(u.slice(8).trim())))).ps || 'VMess #' + (i+1);
                 const h = u.indexOf("#"); if (h !== -1) return decodeURIComponent(u.slice(h + 1));
               } catch {}
-              return `Server #${i+1}`;
+              return 'Server #' + (i+1);
             }
             async function login(tp) {
               const token = (tp || document.getElementById("tokenInput").value).trim();
               if (!token) return showMsg("لطفاً توکن را وارد کنید.", "err");
               showMsg("در حال بررسی توکن...", "ok");
               try {
-                const res = await fetch(`./tokens.json?t=${Date.now()}`);
+                const res = await fetch('./tokens.json?t=' + Date.now());
                 const tokens = await res.json();
                 const rec = tokens[await sha256(token)];
-                if (!rec) return showMsg("توکن نامعتبر است (اگر الان ساختید ۱ دقیقه صبر کنید).", "err");
+                if (!rec) return showMsg("توکن نامعتبر است (لطفاً از ربات توکن جدید بگیرید یا چند ثانیه صبر کنید).", "err");
                 if (Date.now() > rec.expires_at) return showMsg("توکن منقضی شده است. از ربات توکن جدید بگیرید.", "err");
                 localStorage.setItem("gh_panel_token", token);
                 document.getElementById("loginBox").classList.add("hidden");
                 document.getElementById("panelBox").classList.remove("hidden");
                 document.getElementById("listBox").classList.remove("hidden");
-                document.getElementById("expiryInfo").textContent = `⏳ اعتبار توکن تا: ${new Date(rec.expires_at).toLocaleString("fa-IR")}`;
+                document.getElementById("expiryInfo").textContent = '⏳ اعتبار توکن تا: ' + new Date(rec.expires_at).toLocaleString("fa-IR");
                 await fetchConfigs();
               } catch { showMsg("خطا در خواندن اطلاعات پنل.", "err"); }
             }
             async function fetchConfigs() {
-              const urls = [`./configs.txt?t=${Date.now()}`];
+              const urls = ['./configs.txt?t=' + Date.now()];
               if (PUBLIC_CONFIGS_URL) urls.push(PUBLIC_CONFIGS_URL);
               const set = new Set(), pref = ["vless://", "vmess://", "trojan://", "ss://"];
               for (const u of urls) {
@@ -286,17 +298,17 @@ jobs:
               }
               allConfigs = Array.from(set);
               renderConfigs();
-              showMsg(`خوش آمدید! ${allConfigs.length} کانفیگ فعال بارگذاری شد.`, "ok");
+              showMsg('خوش آمدید! ' + allConfigs.length + ' کانفیگ فعال بارگذاری شد.', "ok");
             }
             function renderConfigs() {
               const p = document.getElementById("protocolSelect").value;
               filteredConfigs = p === "all" ? allConfigs : allConfigs.filter(c => c.toLowerCase().startsWith(p + "://"));
               const box = document.getElementById("configsContainer");
-              document.getElementById("countTitle").textContent = `کانفیگ‌ها (${filteredConfigs.length})`;
+              document.getElementById("countTitle").textContent = 'کانفیگ‌ها (' + filteredConfigs.length + ')';
               box.innerHTML = "";
               filteredConfigs.slice(0, 100).forEach((cfg, i) => {
                 const d = document.createElement("div"); d.className = "item";
-                d.innerHTML = `<span class="badge">${cfg.split("://")[0]}</span><div class="name">${parseRemark(cfg, i).replace(/</g,"&lt;")}</div><button class="copy-btn" onclick="copyOne(${i})">کپی</button>`;
+                d.innerHTML = '<span class="badge">' + cfg.split("://")[0] + '</span><div class="name">' + parseRemark(cfg, i).replace(/</g,"&lt;") + '</div><button class="copy-btn" onclick="copyOne(' + i + ')">کپی</button>';
                 box.appendChild(d);
               });
             }
@@ -308,15 +320,17 @@ jobs:
             if (ut) { document.getElementById("tokenInput").value = ut; login(ut); } else if (st) { document.getElementById("tokenInput").value = st; login(st); }
           </script>
           </body>
-          </html>""".replace("__BOT_URL__", bot_url)
+          </html>
+          """
 
-          html = "\n".join(line[10:] if line.startswith("          ") else line for line in html.splitlines())
+          html = html.replace("__BOT_URL__", bot_url)
           with open("index.html", "w", encoding="utf-8") as f:
               f.write(html)
 
           os.makedirs("_site", exist_ok=True)
           for fn in ("index.html", "tokens.json", "configs.txt"):
-              shutil.copyfile(fn, os.path.join("_site", fn))
+              if os.path.exists(fn):
+                  shutil.copyfile(fn, os.path.join("_site", fn))
           PYEOF
 
       - name: Save files to repository
