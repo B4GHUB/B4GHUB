@@ -106,19 +106,27 @@ jobs:
                           if text.startswith("/start") or (cb and cb.get("data") == "check_sub"):
                               raw_token = str(uuid.uuid4())
                               token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+                              
+                              # Generate a personal VLESS config for this user
+                              p_uuid = str(uuid.uuid4())
+                              personal_config = f"vless://{p_uuid}@sg1.zelvox.net:443?encryption=none&security=tls&sni=sg1.zelvox.net&type=tcp#ZELVOX-User-{user_id}"
+
                               tokens[token_hash] = {
                                   "user_id": user_id,
                                   "expires_at": now_ms + (24 * 60 * 60 * 1000),
+                                  "personal_config": personal_config
                               }
+                              
                               reply = (
-                                  f"⚡ <b>به ربات پنل ZELVOX خوش آمدید!</b>\n\n"
-                                  f"✅ <b>توکن اختصاصی شما:</b>\n"
-                                  f"<code>{raw_token}</code>\n\n"
-                                  f"⏳ اعتبار توکن: ۲۴ ساعت\n"
-                                  f"🔗 روی دکمه زیر کلیک کنید تا وارد پنل شوید:"
+                                  f"⚡ <b>به ربات اختصاصی ZELVOX خوش آمدید!</b>\\n\\n"
+                                  f"👤 <b>شناسه کاربری شما:</b> <code>{user_id}</code>\\n"
+                                  f"📦 <b>حجم هدیه:</b> ۱۰۰ گیگابایت (نامحدود زمانی)\\n\\n"
+                                  f"🔑 <b>کانفیگ اختصاصی شما (آماده کپی):</b>\\n"
+                                  f"<code>{personal_config}</code>\\n\\n"
+                                  f"🔗 روی دکمه زیر کلیک کنید تا وارد پنل مدیریت خود شوید:"
                               )
                               kb = [
-                                  [{"text": "🚀 ورود مستقیم به پنل ZELVOX", "url": f"{PAGE_URL}/?token={raw_token}"}],
+                                  [{"text": "🚀 ورود به پنل مدیریت ZELVOX", "url": f"{PAGE_URL}/?token={raw_token}"}],
                                   [{"text": "📢 کانال تلگرام Zelvoxhub", "url": "https://t.me/Zelvoxhub"}]
                               ]
                               tg_api("sendMessage", {
@@ -136,7 +144,7 @@ jobs:
                       subprocess.run(["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"])
                       subprocess.run(["git", "add", "tokens.json", "state.json"])
                       if subprocess.run(["git", "diff", "--staged", "--quiet"]).returncode != 0:
-                          subprocess.run(["git", "commit", "-m", "Auto-update tokens from ZELVOX bot"])
+                          subprocess.run(["git", "commit", "-m", "Auto-update user personal configs"])
                           subprocess.run(["git", "push"])
 
                   time.sleep(5)
