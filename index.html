@@ -65,7 +65,7 @@
 </div>
 <script>
   const BOT_URL = "https://t.me/Hguhguuggbot";
-  const PUBLIC_CONFIGS_URL = "https://raw.githubusercontent.com/F0rc3Run/F0rc3Run/refs/heads/main/Best-Results/proxies.txt";
+  const PUBLIC_CONFIGS_URL = "https://raw.githubusercontent.com/B4GHUB/Sub/refs/heads/main/configs.txt";
   let allConfigs = [], filteredConfigs = [];
 
   function showMsg(t, type) { const e = document.getElementById("statusMsg"); e.className = "msg " + type; e.textContent = t; }
@@ -76,31 +76,31 @@
   }
   function parseRemark(u, i) {
     try {
-      if (u.startsWith("vmess://")) return JSON.parse(decodeURIComponent(escape(atob(u.slice(8).trim())))).ps || `VMess #${i+1}`;
+      if (u.startsWith("vmess://")) return JSON.parse(decodeURIComponent(escape(atob(u.slice(8).trim())))).ps || 'VMess #' + (i+1);
       const h = u.indexOf("#"); if (h !== -1) return decodeURIComponent(u.slice(h + 1));
     } catch {}
-    return `Server #${i+1}`;
+    return 'Server #' + (i+1);
   }
   async function login(tp) {
     const token = (tp || document.getElementById("tokenInput").value).trim();
     if (!token) return showMsg("لطفاً توکن را وارد کنید.", "err");
     showMsg("در حال بررسی توکن...", "ok");
     try {
-      const res = await fetch(`./tokens.json?t=${Date.now()}`);
+      const res = await fetch('./tokens.json?t=' + Date.now());
       const tokens = await res.json();
       const rec = tokens[await sha256(token)];
-      if (!rec) return showMsg("توکن نامعتبر است (اگر الان ساختید ۱ دقیقه صبر کنید).", "err");
+      if (!rec) return showMsg("توکن نامعتبر است (لطفاً از ربات توکن جدید بگیرید یا چند ثانیه صبر کنید).", "err");
       if (Date.now() > rec.expires_at) return showMsg("توکن منقضی شده است. از ربات توکن جدید بگیرید.", "err");
       localStorage.setItem("gh_panel_token", token);
       document.getElementById("loginBox").classList.add("hidden");
       document.getElementById("panelBox").classList.remove("hidden");
       document.getElementById("listBox").classList.remove("hidden");
-      document.getElementById("expiryInfo").textContent = `⏳ اعتبار توکن تا: ${new Date(rec.expires_at).toLocaleString("fa-IR")}`;
+      document.getElementById("expiryInfo").textContent = '⏳ اعتبار توکن تا: ' + new Date(rec.expires_at).toLocaleString("fa-IR");
       await fetchConfigs();
     } catch { showMsg("خطا در خواندن اطلاعات پنل.", "err"); }
   }
   async function fetchConfigs() {
-    const urls = [`./configs.txt?t=${Date.now()}`];
+    const urls = ['./configs.txt?t=' + Date.now()];
     if (PUBLIC_CONFIGS_URL) urls.push(PUBLIC_CONFIGS_URL);
     const set = new Set(), pref = ["vless://", "vmess://", "trojan://", "ss://"];
     for (const u of urls) {
@@ -112,17 +112,17 @@
     }
     allConfigs = Array.from(set);
     renderConfigs();
-    showMsg(`خوش آمدید! ${allConfigs.length} کانفیگ فعال بارگذاری شد.`, "ok");
+    showMsg('خوش آمدید! ' + allConfigs.length + ' کانفیگ فعال بارگذاری شد.', "ok");
   }
   function renderConfigs() {
     const p = document.getElementById("protocolSelect").value;
     filteredConfigs = p === "all" ? allConfigs : allConfigs.filter(c => c.toLowerCase().startsWith(p + "://"));
     const box = document.getElementById("configsContainer");
-    document.getElementById("countTitle").textContent = `کانفیگ‌ها (${filteredConfigs.length})`;
+    document.getElementById("countTitle").textContent = 'کانفیگ‌ها (' + filteredConfigs.length + ')';
     box.innerHTML = "";
     filteredConfigs.slice(0, 100).forEach((cfg, i) => {
       const d = document.createElement("div"); d.className = "item";
-      d.innerHTML = `<span class="badge">${cfg.split("://")[0]}</span><div class="name">${parseRemark(cfg, i).replace(/</g,"&lt;")}</div><button class="copy-btn" onclick="copyOne(${i})">کپی</button>`;
+      d.innerHTML = '<span class="badge">' + cfg.split("://")[0] + '</span><div class="name">' + parseRemark(cfg, i).replace(/</g,"&lt;") + '</div><button class="copy-btn" onclick="copyOne(' + i + ')">کپی</button>';
       box.appendChild(d);
     });
   }
